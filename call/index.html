@@ -122,6 +122,9 @@
   .tile[data-q=fair] .sig i:nth-child(-n+2) { opacity: 1; background: var(--warn); }
   .tile[data-q=bad] .sig i:nth-child(1) { opacity: 1; background: var(--danger); }
   .tile .sig { cursor: pointer; }
+  .tile .ctl-b { position: absolute; top: 10px; right: 10px; z-index: 4; padding: 8px 12px; background: rgba(11,10,16,.85); border: 1px solid var(--line2); color: var(--lamp); font-size: 13px; }
+  .tile .ctl-b.on { background: var(--danger); color: #fff; border-color: var(--danger); }
+  html.lv .tile .ctl-b { font-size: 17px; padding: 12px 16px; }
   .tile.just-in { box-shadow: 0 0 0 3px var(--ok); transition: box-shadow .4s; }
   .tile .state { position: absolute; top: 8px; left: 8px; font-size: 12px; background: rgba(0,0,0,.6); padding: 3px 9px; border-radius: 9px; }
   .tile .state:empty { display: none; }
@@ -1551,6 +1554,7 @@
   }
   $('code-chip').onclick = async () => toast((await copy(fmtCode(code))) ? `Код звонка скопирован: ${fmtCode(code)}` : `Код звонка: ${fmtCode(code)}`, 3000);
   $('b-leave').onclick = () => {
+    try { ctlStopIn('выход', true); ctlStopOutLocal(); } catch {}
     try { CT.cancelOuts(); CT.busy(false); } catch {}
     L('выход кнопкой'); logSent = true; sendLog('end');
     if (sharing) { scrTrack?.stop(); pipWin?.close(); }
@@ -1640,7 +1644,7 @@
   };
   $('pass-cancel').onclick = () => $('b-leave').click();
   const relay = (to, d) => myId && raw({ t: 'relay', to, d });
-  const myState = () => ({ k: 'st', name: myName, mic: micOn && local.getAudioTracks().length > 0, cam: !!myVideo(), novid: audioOnly, scr: sharing });
+  const myState = () => ({ k: 'st', name: myName, mic: micOn && local.getAudioTracks().length > 0, cam: !!myVideo(), novid: audioOnly, scr: sharing, ctl: sharing && window.svyazApp?.control === 1 ? 1 : 0 });
   const sendState = () => relay('*', myState());
 
   function onMsg(m) {
@@ -1811,9 +1815,18 @@
         this.tv = pc.addTransceiver('video', { direction: 'sendrecv', streams: [local] });
         if (a) await this.ta.sender.replaceTrack(a);
         await this.tv.sender.replaceTrack(this.wantVideoTrack());
+        this.openDc();
       }
       await pc.setLocalDescription(await pc.createOffer(restart ? { iceRestart: true } : undefined));
       relay(this.id, { k: 'rtc', sdp: pc.localDescription });
+    }
+    // прямой канал между участниками для удалённого управления (договорённый, id 7: открывается без пересогласования)
+    openDc() {
+      if (this.dc) return;
+      try {
+        const dc = this.dc = this.pc.createDataChannel('ctl', { negotiated: true, id: 7, ordered: true });
+        dc.onmessage = (e) => { let d; try { d = JSON.parse(e.data); } catch { return; } if (d?.k === 'ci') ctlInput(this, d); };
+      } catch {}
     }
     wantVideoTrack() { return this.novid || this.lvl >= 3 ? null : myVideo(); }
     syncVideo() { this.tv?.sender.replaceTrack(this.wantVideoTrack()).catch(() => {}); }
@@ -1830,10 +1843,13 @@
         }
         this.name = nn; this.mic = !!d.mic; this.cam = !!d.cam; this.novid = !!d.novid;
         setTileName(this.tile, this.name, false);
+        this.ctl = !!d.ctl; ctlTileUi(this);
         if (wasNovid !== this.novid) this.syncVideo();
         this.paint(); return;
       }
       if (d.k === 'ping') { onPing(this, d); return; }
+      if (typeof d.k === 'string' && d.k.startsWith('ctl-')) { ctlMsg(this, d); return; }
+      if (d.k === 'ci') { ctlInput(this, d); return; }
       if (d.k !== 'rtc') return;
       const pc = this.pc;
       try {
@@ -1850,6 +1866,7 @@
                 else { this.tv = tr; await tr.sender.replaceTrack(this.wantVideoTrack()); }
                 try { tr.sender.setStreams?.(local); } catch {}
               }
+              if (/m=application/.test(d.sdp.sdp || '')) this.openDc();
             }
             await pc.setLocalDescription(await pc.createAnswer());
             relay(this.id, { k: 'rtc', sdp: pc.localDescription });
@@ -1919,6 +1936,7 @@
       toast(`Не удалось соединиться с участником «${this.name || 'без имени'}». Похоже, сеть блокирует прямое соединение.`, 6000);
     }
     close() {
+      ctlGone(this);
       clearTimeout(this.tmo); clearTimeout(this.rtmo);
       try { this.pc.close(); } catch {}
       this.audio?.disconnect?.();
@@ -1941,7 +1959,138 @@
     pushVideo(); applyBitrates(); showLocal(); sendState(); layout();
     shareTip();
   }
+  // ---------- Удалённое управление ----------
+  // Управляемый: программа «Связь» для Windows (svyazApp.control === 1), показывает весь экран. Окно «Разрешить» показывает программа.
+  // Управляющий: любой браузер. Мышь и клавиши идут прямым каналом между участниками, а если его нет, через сервер звонков.
+  let ctlIn = null;   // нам разрешили управлять: { id, p }
+  let ctlOut = null;  // мы разрешили управлять собой: { id, peer }
+  const ctlAsking = new Map();
+  const ctlNewId = () => Math.random().toString(36).slice(2, 10);
+  try { window.svyazApp?.onControlStop?.((x) => { if (ctlOut && (!x?.id || x.id === ctlOut.id)) { relay(ctlOut.peer, { k: 'ctl-end', id: ctlOut.id, reason: x?.reason || 'local' }); L('управление: остановлено у нас', x?.reason); ctlOut = null; toast('Управление вашим компьютером остановлено', 3000); } }); } catch {}
+  function ctlTileUi(p) {
+    let b = p.tile.querySelector('.ctl-b');
+    const can = p.scr && p.ctl;
+    if (!can) { b?.remove(); if (ctlIn?.p === p) ctlStopIn('нет показа'); return; }
+    if (!b) {
+      b = el('button', 'ctl-b', ''); b.type = 'button';
+      b.onclick = (e) => { e.stopPropagation(); if (ctlIn?.p === p) ctlStopIn('я', true); else if (!ctlAsking.has(p.id)) ctlAsk(p); };
+      p.tile.appendChild(b);
+    }
+    b.textContent = ctlIn?.p === p ? 'Остановить управление' : ctlAsking.has(p.id) ? 'Ждём разрешения…' : 'Попросить управление';
+    b.classList.toggle('on', ctlIn?.p === p);
+  }
+  function ctlAsk(p) {
+    if (ctlIn) ctlStopIn('другой', true);
+    const id = ctlNewId(); ctlAsking.set(p.id, id);
+    relay(p.id, { k: 'ctl-ask', id, name: myName });
+    L('управление: просим', String(p.id).slice(0, 4)); ctlTileUi(p);
+    toast(`Ждём, когда ${p.name || 'участник'} разрешит управление`, 3000);
+    setTimeout(() => { if (ctlAsking.get(p.id) === id) { ctlAsking.delete(p.id); ctlTileUi(p); } }, 60000);
+  }
+  const CTL_WHY = { denied: 'отказался', timeout: 'не ответил', busy: 'уже кому-то разрешил управление', 'no-share': 'сейчас не показывает экран', window: 'показывает окно, а управлять можно только всем экраном', unsupported: 'не может дать управление: нужна программа «Связь» для Windows', ended: 'закончил управление' };
+  async function ctlMsg(p, d) {
+    const id = String(d.id || '').slice(0, 20);
+    if (d.k === 'ctl-ask') {
+      const no = (reason) => relay(p.id, { k: 'ctl-no', id, reason });
+      const a = window.svyazApp;
+      if (!a || a.control !== 1 || typeof a.controlAsk !== 'function') return no('unsupported');
+      if (!sharing) return no('no-share');
+      if (ctlOut) return no('busy');
+      L('управление: просят', String(p.id).slice(0, 4));
+      let r; try { r = await a.controlAsk({ id, from: p.name || 'Участник' }); } catch { r = { ok: false, reason: 'unsupported' }; }
+      if (!peers.has(p.id)) { if (r?.ok) try { a.controlEnd?.(id); } catch {} return; }
+      if (r?.ok) { ctlOut = { id, peer: p.id }; relay(p.id, { k: 'ctl-ok', id }); L('управление: разрешили', String(p.id).slice(0, 4)); toast(`${p.name || 'Участник'} управляет вашим компьютером`, 4000); }
+      else no(r?.reason || 'denied');
+      return;
+    }
+    if (d.k === 'ctl-ok' && ctlAsking.get(p.id) === id) {
+      ctlAsking.delete(p.id); ctlIn = { id, p, keys: new Map(), btns: new Set(), q: [], mv: null };
+      L('управление: начали', String(p.id).slice(0, 4));
+      try { focusTile(p.tile); } catch {}
+      ctlTileUi(p); toast('Управление разрешено. Мышь и клавиатура над экраном участника работают у него. Чтобы закончить, нажмите «Остановить управление».', 5000);
+      return;
+    }
+    if (d.k === 'ctl-no' && ctlAsking.get(p.id) === id) {
+      ctlAsking.delete(p.id); ctlTileUi(p);
+      toast(`${p.name || 'Участник'} ${CTL_WHY[d.reason] || 'не дал управление'}`, 4000); return;
+    }
+    if (d.k === 'ctl-end') {
+      if (ctlIn && ctlIn.p === p && ctlIn.id === id) { ctlStopIn('там', false); toast(`${p.name || 'Участник'} остановил управление`, 3000); }
+      if (ctlOut && ctlOut.peer === p.id && ctlOut.id === id) { try { window.svyazApp?.controlEnd?.(id); } catch {} ctlOut = null; toast('Управление вашим компьютером закончено', 3000); }
+    }
+  }
+  function ctlInput(p, d) {
+    if (!ctlOut || ctlOut.peer !== p.id || ctlOut.id !== d.id || !Array.isArray(d.ev)) return;
+    try { window.svyazApp?.controlInput?.(ctlOut.id, d.ev.slice(0, 100)); } catch {}
+  }
+  function ctlGone(p) {
+    ctlAsking.delete(p.id);
+    if (ctlIn?.p === p) ctlStopIn('ушёл', false);
+    if (ctlOut?.peer === p.id) { try { window.svyazApp?.controlEnd?.(ctlOut.id); } catch {} ctlOut = null; }
+  }
+  function ctlStopIn(why, tell) {
+    if (!ctlIn) return;
+    const c = ctlIn; ctlRelease(); ctlFlush();
+    if (tell) relay(c.p.id, { k: 'ctl-end', id: c.id });
+    ctlIn = null; L('управление: закончили', why); ctlTileUi(c.p);
+  }
+  function ctlStopOutLocal() { if (ctlOut) { relay(ctlOut.peer, { k: 'ctl-end', id: ctlOut.id, reason: 'ended' }); try { window.svyazApp?.controlEnd?.(ctlOut.id); } catch {} ctlOut = null; } }
+  // ввод управляющего: координаты в долях самой картинки (без чёрных полей)
+  function ctlPos(e) {
+    const v = ctlIn.p.video, r = v.getBoundingClientRect(), vw = v.videoWidth || r.width, vh = v.videoHeight || r.height;
+    const k = Math.min(r.width / vw, r.height / vh), w = vw * k, h = vh * k, x0 = r.left + (r.width - w) / 2, y0 = r.top + (r.height - h) / 2;
+    const x = (e.clientX - x0) / w, y = (e.clientY - y0) / h;
+    return x < 0 || y < 0 || x > 1 || y > 1 ? null : { x: Math.round(x * 10000) / 10000, y: Math.round(y * 10000) / 10000 };
+  }
+  const ctlOver = (e) => ctlIn && e.target === ctlIn.p.video;
+  function ctlPush(ev) { if (ctlIn) { ctlIn.q.push(ev); if (ctlIn.q.length >= 100) ctlFlush(); } }
+  function ctlFlush() {
+    const c = ctlIn; if (!c) return;
+    if (c.mv) { c.q.push(c.mv); c.mv = null; }
+    if (!c.q.length) return;
+    const m = { k: 'ci', id: c.id, ev: c.q.splice(0, 100) };
+    if (c.p.dc?.readyState === 'open') c.p.dc.send(JSON.stringify(m)); else relay(c.p.id, m);
+  }
+  setInterval(ctlFlush, 1000 / 60);
+  function ctlRelease() {
+    const c = ctlIn; if (!c) return;
+    for (const b of c.btns) c.q.push({ t: 'up', b }); c.btns.clear();
+    for (const [code, key] of c.keys) c.q.push({ t: 'key', code, key, down: false }); c.keys.clear();
+  }
+  c_tl: {
+    const opt = { capture: true };
+    document.addEventListener('pointermove', (e) => { if (!ctlOver(e)) return; const p = ctlPos(e); if (p) ctlIn.mv = { t: 'move', ...p }; }, opt);
+    document.addEventListener('pointerdown', (e) => {
+      if (!ctlOver(e)) return; e.preventDefault(); e.stopPropagation();
+      const p = ctlPos(e); if (!p) return;
+      try { ctlIn.p.video.setPointerCapture?.(e.pointerId); } catch {}
+      ctlIn.mv = null; ctlPush({ t: 'move', ...p }); ctlPush({ t: 'down', b: e.button, ...p }); ctlIn.btns.add(e.button);
+    }, opt);
+    document.addEventListener('pointerup', (e) => {
+      if (!ctlIn || !ctlIn.btns.has(e.button)) return; e.preventDefault(); e.stopPropagation();
+      const p = ctlPos(e); if (p) ctlIn.mv = { t: 'move', ...p }; ctlFlush();
+      ctlPush({ t: 'up', b: e.button }); ctlIn.btns.delete(e.button);
+    }, opt);
+    for (const t of ['click', 'dblclick', 'contextmenu', 'auxclick']) document.addEventListener(t, (e) => { if (ctlOver(e)) { e.preventDefault(); e.stopPropagation(); } }, opt);
+    document.addEventListener('wheel', (e) => {
+      if (!ctlOver(e)) return; e.preventDefault(); e.stopPropagation();
+      const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1.2;
+      ctlPush({ t: 'wheel', dx: Math.round(e.deltaX * k), dy: Math.round(e.deltaY * k) });
+    }, { capture: true, passive: false });
+    const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || '') || e.target?.isContentEditable;
+    const onKey = (down) => (e) => {
+      if (!ctlIn || typing(e) || !$('pass-dlg').classList.contains('hidden')) return;
+      e.preventDefault(); e.stopPropagation();
+      if (down) ctlIn.keys.set(e.code, e.key); else ctlIn.keys.delete(e.code);
+      ctlFlush(); ctlPush({ t: 'key', code: e.code, key: e.key, down });
+    };
+    document.addEventListener('keydown', onKey(true), opt);
+    document.addEventListener('keyup', onKey(false), opt);
+    addEventListener('blur', () => { ctlRelease(); ctlFlush(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) { ctlRelease(); ctlFlush(); } });
+  }
   function stopShare() {
+    ctlStopOutLocal();
     if (!sharing) return;
     sharing = false; scrTrack?.stop(); scrTrack = null; scrStream = null; L('экран: показ окончен');
     $('share-tip').classList.add('hidden');
@@ -2664,18 +2813,20 @@
         case 'req': toast(`${m.name || 'Кто-то'} хочет добавить вас в контакты`, 4000); break;
         case 'missed': missed = m.list || []; render(); break;
         case 'unread': unread = new Map((m.list || []).map((x) => [x.from, x])); render(); if (chatWith) markRead(); break;
-        case 'msgs': if (m.with === chatWith) { chat = m.list || []; drawChat(); if (!document.hidden && chat.some((y) => y.from === chatWith && !y.read)) { unread.delete(chatWith); send({ t: 'read', with: chatWith }); render(); } } break;
+        case 'msgs': if (m.with === chatWith) { chat = m.list || []; drawChat(); if (!away() && chat.some((y) => y.from === chatWith && !y.read)) { unread.delete(chatWith); send({ t: 'read', with: chatWith }); render(); } } break;
         case 'msg-ok': { const x = chat.find((y) => y.cid === m.cid); if (x) { Object.assign(x, m.m); delete x.cid; drawChat(); } break; }
         case 'msg-err': { chat = chat.filter((y) => y.cid !== m.cid); drawChat(); toast(m.why === 'rate' ? 'Слишком много сообщений подряд, подождите минуту' : 'Сообщение не отправлено: вы больше не в контактах', 3500); break; }
         case 'msg': {
           const x = m.m; if (!x || !me) break;
           const other = x.from === me.uid ? x.to : x.from;
-          if (other === chatWith) { if (!chat.some((y) => y.id === x.id)) chat.push(x); drawChat(); if (x.from !== me.uid) markRead(); break; }
-          if (x.from === me.uid) break;
           const who = m.fromName || list.find((c) => c.uid === x.from)?.name || 'Контакт';
-          const u = unread.get(x.from) || { from: x.from, n: 0 }; u.n++; u.last = { text: x.text, ts: x.ts }; unread.set(x.from, u); render();
-          toast(`${who}: ${x.text.slice(0, 80)}`, 4000);
-          try { if (document.hidden) app()?.message?.({ id: x.id, from: x.from, name: who, text: x.text.slice(0, 200) }); } catch {}
+          const inChat = other === chatWith;
+          if (inChat && !chat.some((y) => y.id === x.id)) { chat.push(x); drawChat(); }
+          if (x.from === me.uid) break;
+          if (!inChat || away()) { const u = unread.get(x.from) || { from: x.from, n: 0 }; u.n++; u.last = { text: x.text, ts: x.ts }; unread.set(x.from, u); render(); }
+          if (!inChat) toast(`${who}: ${x.text.slice(0, 80)}`, 4000);
+          try { if (away()) app()?.message?.({ id: x.id, from: x.from, name: who, text: x.text.slice(0, 200) }); } catch {}
+          if (inChat) markRead();
           break;
         }
         case 'read': if (m.by === chatWith) { for (const y of chat) if (y.from === me?.uid) y.read = true; drawChat(); } break;
@@ -2705,6 +2856,9 @@
     }
     // ---------- сообщения контактам ----------
     let unread = new Map(), chat = [], chatWith = '', busyOn = false;
+    // программа для Windows держит страницу «видимой» и в свёрнутом окне, поэтому спрашиваем у неё
+    const away = () => { try { return typeof app()?.away === 'function' ? !!app().away() : document.hidden; } catch { return document.hidden; } };
+    const unreadTotal = () => { let n = 0; for (const u of unread.values()) n += u.n || 0; try { app()?.unread?.(n); } catch {} return n; };
     function openChat(uid) {
       chatWith = uid; chat = [];
       const c = list.find((x) => x.uid === uid);
@@ -2713,7 +2867,7 @@
       send({ t: 'msgs', with: uid });
       setTimeout(() => $('chat-in').focus(), 50);
     }
-    function markRead() { if (chatWith && !document.hidden && unread.get(chatWith)) { unread.delete(chatWith); send({ t: 'read', with: chatWith }); render(); } }
+    function markRead() { if (chatWith && !away() && unread.get(chatWith)) { unread.delete(chatWith); send({ t: 'read', with: chatWith }); render(); } }
     function drawChat() {
       const box = $('chat-list'), atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
       box.innerHTML = '';
@@ -2738,6 +2892,8 @@
       chat.push({ cid, from: me?.uid, to: chatWith, text, ts: Date.now() }); $('chat-in').value = ''; drawChat();
     };
     document.addEventListener('visibilitychange', markRead);
+    addEventListener('focus', markRead);
+    try { app()?.onOpenChat?.((uid) => { if (list.some((c) => c.uid === uid && c.state === 'friend')) openChat(uid); }); } catch {}
     function busy(on) { busyOn = !!on; send({ t: 'busy', on: busyOn }); }
     function afterReady() {
       if (busyOn) send({ t: 'busy', on: true });
@@ -2883,6 +3039,7 @@
       $('ct-off').classList.toggle('hidden', on); $('ct-on').classList.toggle('hidden', !on);
       if (!on) return;
       $('ct-me').textContent = me ? fmtU(me.uid) : '…';
+      unreadTotal();
       $('ct-setup').classList.toggle('hidden', typeof app()?.pushSetup !== 'function');
       const ul = $('ct-list'); ul.innerHTML = '';
       const order = { in: 0, friend: 1, out: 2 };
