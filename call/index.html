@@ -548,7 +548,7 @@
   .dl { flex: 1 1 200px; display: block; text-align: center; padding: 12px 14px; border: 1px solid var(--line2); background: var(--deep); color: var(--lamp); text-decoration: none; font-weight: 600; }
   .dl:hover { border-color: var(--lamp); }
   .dl.mine { background: var(--ghost); color: #0b0a10; border-color: var(--ghost); }
-  #more-opts summary { font-size: 15px; }
+  #more-opts summary { font-size: 15px; color: var(--gold); }
   #more-opts[open] { padding-bottom: 4px; }
   #more-opts #pass-more { margin-top: 14px; }
   html.lv .dl { font-size: 19px; padding: 16px; border-width: 2px; }
@@ -557,6 +557,17 @@
 
   /* ---- контакты и вызовы ---- */
   #ct-card { margin-bottom: 18px; }
+  /* звонок и контакты разведены: звонок в тёплом золоте, контакты в холодном лиловом */
+  #start-card, #code-card { border-left: 3px solid var(--gold); background: linear-gradient(90deg, rgba(220,149,59,.07), rgba(11,10,16,.92) 55%); }
+  #start-card { border-top: 1px solid rgba(220,149,59,.55); margin-bottom: 0; }
+  #code-card { border-top: 1px dashed rgba(220,149,59,.3); }
+  #start-card > .field, #start-card label.field, #code-card .field { color: var(--gold); }
+  #ct-card { margin-top: 30px; border: 1px solid rgba(139,147,234,.45); border-left: 3px solid var(--ghost); background: linear-gradient(90deg, rgba(139,147,234,.10), rgba(18,16,25,.95) 60%); }
+  #ct-card > .field { color: var(--ghost); display: flex; align-items: center; gap: 8px; }
+  #ct-card > .field::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--ghost); box-shadow: 0 0 10px var(--ghost); }
+  #ct-card .row button, #ct-card #ct-enable { border-color: rgba(139,147,234,.6); }
+  #ct-card #ct-enable { background: var(--ghost); color: #0b0a10; }
+  #ct-card .ct-mine b { color: var(--ghost); }
   #ct-card .row { display: flex; gap: 8px; } #ct-card .row input { flex: 1; min-width: 0; }
   #ct-card .row button { flex: none; padding: 0 18px; background: var(--deep); border: 1px solid var(--line2); color: var(--lamp); font-weight: 600; }
   .linkish { background: none; border: 0; padding: 6px 0; color: var(--ghost); font-size: 14px; text-decoration: underline; text-underline-offset: 3px; display: inline-block; }
