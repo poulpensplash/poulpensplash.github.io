@@ -2745,7 +2745,7 @@
       clearTimeout(updT);
       if (d.state === 'checking') { updBusy(true); updSet('Ищем обновления…'); updT = setTimeout(() => { updAsked = false; updBusy(false); updSet('Не удалось проверить: нет ответа', 'err'); }, UPD_WAIT); return; }
       if (d.state === 'downloading') { updBusy(true); updSet('Скачиваем новую версию' + v + '…', 'new'); return; }
-      updBusy(false); updAsked = false;
+      updBusy(false); if (d.state !== 'available') updAsked = false; // после available может прийти второе (сначала «Скачиваем…», потом без текста)
       if (d.state === 'latest') updSet('У вас последняя версия' + v, 'ok');
       else if (d.state === 'available') updSet('Есть новая версия' + v + (d.message ? '. ' + String(d.message).slice(0, 120) : ''), 'new');
       else if (d.state === 'error') updSet('Не удалось проверить обновления' + (d.message ? ': ' + String(d.message).slice(0, 120) : ''), 'err');
