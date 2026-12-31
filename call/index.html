@@ -2733,25 +2733,28 @@
 
   // ---------- Поиск обновлений: проверяет само приложение (svyazApp.checkUpdate), ответ приходит событием svyaz-update ----------
   {
-    let updT = 0;
+    let updT = 0, updAsked = false;  // события от проверки при запуске приложения не показываем: только после нажатия
+    const UPD_WAIT = 90000;
     const updSet = (t, cls) => { for (const st of document.querySelectorAll('.upd-st')) { st.textContent = t; st.className = 'upd-st' + (cls ? ' ' + cls : ''); } };
     const updBusy = (on) => { for (const b of document.querySelectorAll('.upd-go')) b.disabled = on; };
     const showUpd = () => { const ok = typeof window.svyazApp?.checkUpdate === 'function'; for (const i of [1, 2]) $('upd' + i).classList.toggle('hidden', !ok); return ok; };
     if (!showUpd()) { let n = 0; const t = setInterval(() => { if (showUpd() || ++n > 20) clearInterval(t); }, 250); }
     addEventListener('svyaz-update', (e) => {
       const d = e.detail || {}, v = typeof d.version === 'string' ? ' ' + d.version.slice(0, 20) : '';
+      if (!updAsked) return;
       clearTimeout(updT);
-      if (d.state === 'checking') { updBusy(true); updSet('Ищем обновления…'); updT = setTimeout(() => { updBusy(false); updSet('Не удалось проверить: нет ответа', 'err'); }, 30000); return; }
-      updBusy(false);
+      if (d.state === 'checking') { updBusy(true); updSet('Ищем обновления…'); updT = setTimeout(() => { updAsked = false; updBusy(false); updSet('Не удалось проверить: нет ответа', 'err'); }, UPD_WAIT); return; }
+      if (d.state === 'downloading') { updBusy(true); updSet('Скачиваем новую версию' + v + '…', 'new'); return; }
+      updBusy(false); updAsked = false;
       if (d.state === 'latest') updSet('У вас последняя версия' + v, 'ok');
       else if (d.state === 'available') updSet('Есть новая версия' + v + (d.message ? '. ' + String(d.message).slice(0, 120) : ''), 'new');
       else if (d.state === 'error') updSet('Не удалось проверить обновления' + (d.message ? ': ' + String(d.message).slice(0, 120) : ''), 'err');
     });
     for (const b of document.querySelectorAll('.upd-go')) b.onclick = () => {
-      updBusy(true); updSet('Ищем обновления…');
-      clearTimeout(updT); updT = setTimeout(() => { updBusy(false); updSet('Не удалось проверить: нет ответа', 'err'); }, 30000);
-      try { const r = window.svyazApp.checkUpdate(); r?.catch?.(() => { clearTimeout(updT); updBusy(false); updSet('Не удалось проверить обновления', 'err'); }); }
-      catch { clearTimeout(updT); updBusy(false); updSet('Не удалось проверить обновления', 'err'); }
+      updAsked = true; updBusy(true); updSet('Ищем обновления…');
+      const fail = () => { clearTimeout(updT); updAsked = false; updBusy(false); updSet('Не удалось проверить обновления', 'err'); };
+      clearTimeout(updT); updT = setTimeout(() => { updAsked = false; updBusy(false); updSet('Не удалось проверить: нет ответа', 'err'); }, UPD_WAIT);
+      try { const r = window.svyazApp.checkUpdate(); r?.catch?.(fail); } catch { fail(); }
     };
   }
 
