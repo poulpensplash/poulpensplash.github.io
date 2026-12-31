@@ -397,6 +397,9 @@
   .opt-d { font-size: 13px; color: var(--muted); margin: 4px 0 2px; }
   .opt-d + .opt { border-top: 0; }
   .opt .ot { color: var(--text, #e8e4f0) !important; font-weight: 600; }
+  .upd { margin: -8px 0 14px; font-size: 14px; color: var(--muted); } .upd .upd-st { margin-left: 6px; }
+  .upd .upd-st.ok { color: var(--ok); } .upd .upd-st.new { color: var(--gold); } .upd .upd-st.err { color: var(--danger); }
+  html.lv .upd { font-size: 17px; }
   .app-ver { display: inline-block; margin: 2px 0 14px; padding: 3px 8px; font: 500 11px/1.4 'Geist Mono', monospace; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); border: 1px solid var(--line2, #3a3650); }
   #app-ver2 { margin: 0 0 16px; }
 
@@ -630,6 +633,7 @@
 <main id="lobby">
   <h1>Связь</h1>
   <p class="app-ver hidden" id="app-ver"></p>
+  <p class="upd hidden" id="upd1"><button type="button" class="linkish upd-go">Проверить обновления</button> <span class="upd-st" aria-live="polite"></span></p>
   <p class="sub">Видеозвонок по ссылке, до 6 человек.<span class="sub-more"> Без регистрации и установки: всё работает прямо в браузере, на компьютере и на телефоне.</span></p>
 
 
@@ -857,6 +861,7 @@
     <div class="panel">
       <div class="sheet-head"><h3>Настройки</h3><button id="b-sheet-close">Готово</button></div>
       <p class="app-ver hidden" id="app-ver2"></p>
+      <p class="upd hidden" id="upd2"><button type="button" class="linkish upd-go">Проверить обновления</button> <span class="upd-st" aria-live="polite"></span></p>
       <div class="opt-h">Экран</div><div class="opt-d">Удобство чтения.</div>
       <div class="opt">
         <label class="switch"><span><span class="ot">Я плохо вижу</span><br>
@@ -2725,6 +2730,30 @@
     return true;
   }
   if (!showAppVer()) { let n = 0; const t = setInterval(() => { if (showAppVer() || ++n > 20) clearInterval(t); }, 250); }
+
+  // ---------- Поиск обновлений: проверяет само приложение (svyazApp.checkUpdate), ответ приходит событием svyaz-update ----------
+  {
+    let updT = 0;
+    const updSet = (t, cls) => { for (const st of document.querySelectorAll('.upd-st')) { st.textContent = t; st.className = 'upd-st' + (cls ? ' ' + cls : ''); } };
+    const updBusy = (on) => { for (const b of document.querySelectorAll('.upd-go')) b.disabled = on; };
+    const showUpd = () => { const ok = typeof window.svyazApp?.checkUpdate === 'function'; for (const i of [1, 2]) $('upd' + i).classList.toggle('hidden', !ok); return ok; };
+    if (!showUpd()) { let n = 0; const t = setInterval(() => { if (showUpd() || ++n > 20) clearInterval(t); }, 250); }
+    addEventListener('svyaz-update', (e) => {
+      const d = e.detail || {}, v = typeof d.version === 'string' ? ' ' + d.version.slice(0, 20) : '';
+      clearTimeout(updT);
+      if (d.state === 'checking') { updBusy(true); updSet('Ищем обновления…'); updT = setTimeout(() => { updBusy(false); updSet('Не удалось проверить: нет ответа', 'err'); }, 30000); return; }
+      updBusy(false);
+      if (d.state === 'latest') updSet('У вас последняя версия' + v, 'ok');
+      else if (d.state === 'available') updSet('Есть новая версия' + v + (d.message ? '. ' + String(d.message).slice(0, 120) : ''), 'new');
+      else if (d.state === 'error') updSet('Не удалось проверить обновления' + (d.message ? ': ' + String(d.message).slice(0, 120) : ''), 'err');
+    });
+    for (const b of document.querySelectorAll('.upd-go')) b.onclick = () => {
+      updBusy(true); updSet('Ищем обновления…');
+      clearTimeout(updT); updT = setTimeout(() => { updBusy(false); updSet('Не удалось проверить: нет ответа', 'err'); }, 30000);
+      try { const r = window.svyazApp.checkUpdate(); r?.catch?.(() => { clearTimeout(updT); updBusy(false); updSet('Не удалось проверить обновления', 'err'); }); }
+      catch { clearTimeout(updT); updBusy(false); updSet('Не удалось проверить обновления', 'err'); }
+    };
+  }
 
   // ---------- Старт ----------
   renderRooms();
